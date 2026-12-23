@@ -1,17 +1,17 @@
 /**
  * ============================================================================
- * 國中會考英文多題型刷題網站 — Google Apps Script (GAS) 題庫轉運站
+ * 國中會考英文多題型刷題網站 — Google Apps Script (GAS) 題庫轉運站（極速清單版）
  * ============================================================================
  *
- * 【部署設定重點】
- * 1. 請先將下方的 ROOT_FOLDER_ID 換成您的 Google 雲端硬碟「CAP_English_Bank」資料夾 ID。
- * 2. 點選右上角「部署」→「新增部署」→ 類型選擇「網頁應用程式」。
- * 3. 執行身分選擇「我」、存取權選擇「所有人」。
- * 4. 首次部署需授權讀取 Google 雲端硬碟權限。
- * 5. 複製產出的網頁應用程式網址，貼到前端 app.js 的 GAS_API_URL。
+ * 【效能加速架構】
+ * 1. 雲端清單檔（manifest.json）：存放於 CAP_English_Bank 根資料夾，記錄所有題庫檔頭資訊。
+ * 2. 智慧增量比對：每次 ?action=list 僅掃描三個子資料夾的檔案中繼資料（檔名、ID、更新時間），
+ *    未變動的檔案直接沿用 manifest.json，僅對「新增或修改過」的 .json 檔讀取內容並自動回寫清單！
+ * 3. ScriptCache 記憶體快取（10 分鐘）：一般訪客開啟網站可在 1 秒內直接取得完整清單；
+ *    前端點擊「重新整理題庫」時會附帶 ?refresh=1 強制略過快取並執行增量比對。
  *
  * 【支援的 API 端點】
- * - 取得題庫清單：GET <WebAppURL>?action=list
+ * - 取得題庫清單：GET <WebAppURL>?action=list（可選 &refresh=1 強制增量重建）
  * - 取得單一題庫：GET <WebAppURL>?action=get&fileId=<檔案ID>
  */
 
@@ -25,6 +25,11 @@ const ROOT_FOLDER_ID = '1r7OHqGmI_-XCX-UbjV_XeZr_-hjtEYqN';
 // 允許掃描的三個子資料夾名稱（對應前端：英聽、文法、閱讀）
 const ALLOWED_CATEGORIES = ['listening', 'grammar', 'reading'];
 
+// 儲存於根資料夾的題庫索引清單檔名與 ScriptCache 快取設定
+const MANIFEST_FILE_NAME = 'manifest.json';
+const LIST_CACHE_KEY = 'CAP_ENGLISH_PACK_LIST_V2';
+const LIST_CACHE_TTL_SECONDS = 600; // 10 分鐘快取
+
 /**
  * Web App 主要入口函式（處理所有 GET 請求）
  * @param {GoogleAppsScript.Events.DoGet} e - 請求參數物件
@@ -32,7 +37,6 @@ const ALLOWED_CATEGORIES = ['listening', 'grammar', 'reading'];
  */
 function doGet(e) {
   try {
-    // 檢查是否已設定根資料夾 ID
     if (!ROOT_FOLDER_ID || ROOT_FOLDER_ID === '填入雲端硬碟根資料夾ID') {
       return createJsonOutput_({
         error: true,
@@ -44,7 +48,8 @@ function doGet(e) {
     const action = String(params.action || 'list').trim().toLowerCase();
 
     if (action === 'list') {
-      return handleListAction_();
+      const forceRefresh = String(params.refresh || '').trim() === '1';
+      return handleListAction_(forceRefresh);
     }
 
     if (action === 'get') {
@@ -65,19 +70,42 @@ function doGet(e) {
 }
 
 /**
- * API 1：掃描根資料夾底下的 listening、grammar、reading 三個子資料夾
- * 撈出所有 .json 題庫檔案並回傳清單陣列
+ * API 1：極速取得題庫清單（ScriptCache → manifest.json 增量比對 → 僅解析新檔／異動檔）
+ * @param {boolean} forceRefresh - 是否略過記憶體快取強制比對雲端資料夾
  * @returns {GoogleAppsScript.Content.TextOutput}
  */
-function handleListAction_() {
+function handleListAction_(forceRefresh) {
+  const cache = CacheService.getScriptCache();
+
+  // 第 1 層加速：命中記憶體快取直接秒回（免觸碰 Drive API）
+  if (!forceRefresh) {
+    const cachedJson = cache.get(LIST_CACHE_KEY);
+    if (cachedJson) {
+      return ContentService
+        .createTextOutput(cachedJson)
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+  }
+
   const rootFolder = DriveApp.getFolderById(ROOT_FOLDER_ID);
   const subFolderMap = getCategorySubFolders_(rootFolder);
+
+  // 第 2 層加速：讀取根資料夾內的 manifest.json 既有索引（僅 1 次檔案讀取）
+  const manifestInfo = readManifest_(rootFolder);
+  const manifestById = {};
+  manifestInfo.items.forEach(function (entry) {
+    if (entry && entry.fileId) {
+      manifestById[entry.fileId] = entry;
+    }
+  });
+
   const result = [];
+  let manifestChanged = !manifestInfo.file;
+  const seenIds = {};
 
   ALLOWED_CATEGORIES.forEach(function (category) {
     const folder = subFolderMap[category];
     if (!folder) {
-      // 若尚未建立某個子資料夾則安全跳過，不影響其他分類
       return;
     }
 
@@ -89,56 +117,38 @@ function handleListAction_() {
       }
 
       const fileName = file.getName();
-      // 僅處理 .json 副檔名的檔案
       if (!/\.json$/i.test(fileName)) {
         continue;
       }
 
-      // 預設以去除副檔名的檔名作為標題
-      let packId = file.getId();
-      let title = fileName.replace(/\.json$/i, '');
-      let difficulty = 'standard';
-      let itemCount = 0;
-      let questionCount = 0;
+      const fileId = file.getId();
+      const updatedAt = file.getLastUpdated().toISOString();
+      seenIds[fileId] = true;
 
-      // 嘗試解析 JSON 內容以讀取檔案內的標題與題數資訊
-      try {
-        const rawText = stripBom_(file.getBlob().getDataAsString('UTF-8'));
-        const parsed = JSON.parse(rawText);
-
-        if (parsed && typeof parsed.packId === 'string' && parsed.packId.trim()) {
-          packId = parsed.packId.trim();
-        }
-        if (parsed && typeof parsed.title === 'string' && parsed.title.trim()) {
-          title = parsed.title.trim();
-        }
-        if (parsed && typeof parsed.difficulty === 'string' && parsed.difficulty.trim()) {
-          difficulty = parsed.difficulty.trim();
-        }
-        if (parsed && Array.isArray(parsed.items)) {
-          itemCount = parsed.items.length;
-          questionCount = countTotalQuestions_(parsed.items);
-        }
-      } catch (parseErr) {
-        // 若單一檔案 JSON 格式有誤，仍保留檔名於清單中，避免影響其他正常題庫
-        Logger.log('解析題庫檔頭失敗（' + fileName + '）：' + parseErr.message);
+      // 檢查 manifest.json 是否已有相同 fileId、檔名、分類與更新時間的紀錄
+      const existing = manifestById[fileId];
+      if (
+        existing &&
+        existing.updatedAt === updatedAt &&
+        existing.fileName === fileName &&
+        existing.category === category
+      ) {
+        result.push(existing);
+        continue;
       }
 
-      result.push({
-        fileId: file.getId(),
-        packId: packId,
-        fileName: fileName,
-        title: title,
-        category: category,
-        difficulty: difficulty,
-        itemCount: itemCount,
-        questionCount: questionCount,
-        updatedAt: file.getLastUpdated().toISOString()
-      });
+      // 僅對「新增」或「修改過」的檔案讀取內容解析標頭
+      manifestChanged = true;
+      result.push(parseFileMetadata_(file, fileId, fileName, category, updatedAt));
     }
   });
 
-  // 依分類順序與檔名自然排序，讓前端顯示順序穩定一致
+  // 檢查是否有檔案已從資料夾移除（若數量不同即代表有刪除）
+  if (Object.keys(seenIds).length !== Object.keys(manifestById).length) {
+    manifestChanged = true;
+  }
+
+  // 依分類順序與檔名自然排序
   result.sort(function (a, b) {
     const catDiff = ALLOWED_CATEGORIES.indexOf(a.category) - ALLOWED_CATEGORIES.indexOf(b.category);
     if (catDiff !== 0) {
@@ -147,7 +157,113 @@ function handleListAction_() {
     return a.fileName.localeCompare(b.fileName, 'zh-Hant', { numeric: true });
   });
 
-  return createJsonOutput_(result);
+  const jsonText = JSON.stringify(result);
+
+  // 若清單有新增／修改／刪除，自動同步更新雲端 manifest.json
+  if (manifestChanged) {
+    writeManifest_(rootFolder, manifestInfo.file, jsonText);
+  }
+
+  // 寫入 10 分鐘記憶體快取（CacheService 單筆上限 100KB，加 try/catch 避免超限報錯）
+  try {
+    if (jsonText.length < 95000) {
+      cache.put(LIST_CACHE_KEY, jsonText, LIST_CACHE_TTL_SECONDS);
+    }
+  } catch (cacheErr) {
+    Logger.log('寫入 ScriptCache 略過：' + cacheErr.message);
+  }
+
+  return ContentService
+    .createTextOutput(jsonText)
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * 解析單一新增或異動題庫檔案的標頭中繼資料
+ */
+function parseFileMetadata_(file, fileId, fileName, category, updatedAt) {
+  let packId = fileId;
+  let title = fileName.replace(/\.json$/i, '');
+  let difficulty = 'standard';
+  let itemCount = 0;
+  let questionCount = 0;
+
+  try {
+    const rawText = stripBom_(file.getBlob().getDataAsString('UTF-8'));
+    const parsed = JSON.parse(rawText);
+
+    if (parsed && typeof parsed.packId === 'string' && parsed.packId.trim()) {
+      packId = parsed.packId.trim();
+    }
+    if (parsed && typeof parsed.title === 'string' && parsed.title.trim()) {
+      title = parsed.title.trim();
+    }
+    if (parsed && typeof parsed.difficulty === 'string' && parsed.difficulty.trim()) {
+      difficulty = parsed.difficulty.trim();
+    }
+    if (parsed && Array.isArray(parsed.items)) {
+      itemCount = parsed.items.length;
+      questionCount = countTotalQuestions_(parsed.items);
+    }
+  } catch (parseErr) {
+    Logger.log('解析題庫檔頭失敗（' + fileName + '）：' + parseErr.message);
+  }
+
+  return {
+    fileId: fileId,
+    packId: packId,
+    fileName: fileName,
+    title: title,
+    category: category,
+    difficulty: difficulty,
+    itemCount: itemCount,
+    questionCount: questionCount,
+    updatedAt: updatedAt
+  };
+}
+
+/**
+ * 讀取根資料夾中的 manifest.json（若不存在則回傳空陣列）
+ * @param {GoogleAppsScript.Drive.Folder} rootFolder
+ * @returns {{ file: GoogleAppsScript.Drive.File|null, items: Array }}
+ */
+function readManifest_(rootFolder) {
+  try {
+    const files = rootFolder.getFilesByName(MANIFEST_FILE_NAME);
+    while (files.hasNext()) {
+      const f = files.next();
+      if (f.isTrashed()) {
+        continue;
+      }
+      const raw = stripBom_(f.getBlob().getDataAsString('UTF-8'));
+      const parsed = JSON.parse(raw);
+      return {
+        file: f,
+        items: Array.isArray(parsed) ? parsed : []
+      };
+    }
+  } catch (err) {
+    Logger.log('讀取 manifest.json 失敗，將重新建立：' + err.message);
+  }
+  return { file: null, items: [] };
+}
+
+/**
+ * 將最新清單同步寫回根資料夾的 manifest.json
+ * @param {GoogleAppsScript.Drive.Folder} rootFolder
+ * @param {GoogleAppsScript.Drive.File|null} existingFile
+ * @param {string} jsonText
+ */
+function writeManifest_(rootFolder, existingFile, jsonText) {
+  try {
+    if (existingFile) {
+      existingFile.setContent(jsonText);
+    } else {
+      rootFolder.createFile(MANIFEST_FILE_NAME, jsonText, MimeType.PLAIN_TEXT);
+    }
+  } catch (err) {
+    Logger.log('寫入 manifest.json 失敗：' + err.message);
+  }
 }
 
 /**
@@ -191,7 +307,6 @@ function handleGetAction_(fileId) {
 
   const content = stripBom_(file.getBlob().getDataAsString('UTF-8'));
 
-  // 驗證檔案是否為合法 JSON，避免前端收到語法錯誤的內容卻難以排查
   try {
     JSON.parse(content);
   } catch (parseErr) {
@@ -257,7 +372,7 @@ function isFileInsideAllowedBank_(file, rootFolder) {
 }
 
 /**
- * 計算題庫的實際可作答小題總數（閱讀題組以 subQuestions 數量計算）
+ * 計算題庫的實際可作答小題總數（閱讀與克漏字題組以 subQuestions 數量計算）
  * @param {Array} items
  * @returns {number}
  */
@@ -294,11 +409,12 @@ function createJsonOutput_(data) {
 }
 
 /**
- * 【開發測試用函式】
- * 您可以在 Apps Script 編輯器上方選擇此函式並點選「執行」，
- * 以快速完成雲端硬碟授權並在執行紀錄查看 ?action=list 的回傳結果。
+ * 【開發測試與手動重建清單函式】
+ * 執行此函式會強制比對全部資料夾並重建 manifest.json 與快取，並於執行紀錄印出耗時與題庫數。
  */
 function testListApi() {
-  const output = doGet({ parameter: { action: 'list' } });
-  Logger.log(output.getContent());
+  const start = Date.now();
+  const output = doGet({ parameter: { action: 'list', refresh: '1' } });
+  const list = JSON.parse(output.getContent());
+  Logger.log('重建清單完成，共 ' + list.length + ' 份題庫，耗時 ' + (Date.now() - start) + ' ms');
 }
