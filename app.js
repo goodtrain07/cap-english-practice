@@ -460,8 +460,50 @@ async function fetchJsonFromGas(params) {
   return data;
 }
 
+const PACK_LIST_CACHE_KEY = 'cap_english_pack_list_cache_v1';
+
+function loadCachedPackList(gasUrl) {
+  try {
+    const raw = localStorage.getItem(PACK_LIST_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.gasUrl !== gasUrl || !Array.isArray(parsed.list) || parsed.list.length === 0) {
+      return null;
+    }
+    return parsed.list;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveCachedPackList(gasUrl, list) {
+  try {
+    localStorage.setItem(
+      PACK_LIST_CACHE_KEY,
+      JSON.stringify({ gasUrl, updatedAt: Date.now(), list })
+    );
+  } catch (_) {
+    // 忽略儲存空間不足
+  }
+}
+
+function mapCloudListEntries(list) {
+  return list.map((entry) => ({
+    fileId: String(entry.fileId || ''),
+    packId: String(entry.packId || entry.fileId || ''),
+    fileName: String(entry.fileName || ''),
+    title: String(entry.title || entry.fileName || '未命名題庫'),
+    category: normalizeCategory(entry.category),
+    difficulty: String(entry.difficulty || 'standard'),
+    itemCount: Number(entry.itemCount) || 0,
+    questionCount: Number(entry.questionCount) || 0,
+    updatedAt: entry.updatedAt || '',
+    isDemo: false
+  }));
+}
+
 /**
- * 載入首頁題庫總清單（有設定 GAS 網址則呼叫 ?action=list，否則進入離線展示模式）
+ * 載入首頁題庫總清單（支援本機秒開快取＋GAS manifest.json 極速增量同步）
  */
 async function loadPackList(forceRefresh = false) {
   if (forceRefresh) {
@@ -474,29 +516,38 @@ async function loadPackList(forceRefresh = false) {
     return;
   }
 
-  appState.isLoadingList = true;
-  appState.listErrorMessage = '';
-  updateSourceBadge('載入雲端題庫中...', '');
-  renderHomeContent();
+  // 非強制重新整理時，優先秒載瀏覽器本機快取清單，同時於背景靜默同步最新清單
+  let renderedFromCache = false;
+  if (!forceRefresh) {
+    const cachedList = loadCachedPackList(gasUrl);
+    if (cachedList) {
+      appState.packList = mapCloudListEntries(cachedList);
+      appState.dataSource = 'online';
+      appState.isLoadingList = false;
+      appState.listErrorMessage = '';
+      renderedFromCache = true;
+      updateSourceBadge('☁️ 同步最新題庫中...', 'online');
+      hideSourceBanner();
+      renderHome();
+    }
+  }
+
+  if (!renderedFromCache) {
+    appState.isLoadingList = true;
+    appState.listErrorMessage = '';
+    updateSourceBadge(forceRefresh ? '🔄 掃描雲端新題庫中...' : '載入雲端題庫中...', '');
+    renderHomeContent();
+  }
 
   try {
-    const list = await fetchJsonFromGas({ action: 'list' });
+    const params = forceRefresh ? { action: 'list', refresh: '1' } : { action: 'list' };
+    const list = await fetchJsonFromGas(params);
     if (!Array.isArray(list)) {
       throw new Error('回傳格式不是題庫陣列，請檢查 Code.gs 的 ?action=list 實作。');
     }
 
-    appState.packList = list.map((entry) => ({
-      fileId: String(entry.fileId || ''),
-      packId: String(entry.packId || entry.fileId || ''),
-      fileName: String(entry.fileName || ''),
-      title: String(entry.title || entry.fileName || '未命名題庫'),
-      category: normalizeCategory(entry.category),
-      difficulty: String(entry.difficulty || 'standard'),
-      itemCount: Number(entry.itemCount) || 0,
-      questionCount: Number(entry.questionCount) || 0,
-      updatedAt: entry.updatedAt || '',
-      isDemo: false
-    }));
+    appState.packList = mapCloudListEntries(list);
+    saveCachedPackList(gasUrl, list);
 
     appState.dataSource = 'online';
     appState.isLoadingList = false;
@@ -505,6 +556,11 @@ async function loadPackList(forceRefresh = false) {
     renderHome();
   } catch (err) {
     appState.isLoadingList = false;
+    if (renderedFromCache) {
+      updateSourceBadge('☁️ 雲端題庫（本機快取）', 'online');
+      showToast('背景同步失敗，目前顯示上次快取的題庫清單。');
+      return;
+    }
     appState.dataSource = 'error';
     appState.listErrorMessage = err && err.message ? err.message : '無法連線至 Google Apps Script API';
     updateSourceBadge('⚠️ 雲端連線異常', 'offline');
