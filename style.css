@@ -1470,6 +1470,7 @@ code {
 }
 
 .explanation-text {
+  white-space: pre-line;
   color: var(--text);
   line-height: 1.65;
 }
