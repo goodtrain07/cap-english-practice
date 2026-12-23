@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="國中教育會考英文多題型刷題網站：支援英聽語音朗讀、文法填空、閱讀題組、雙測驗模式與自動錯題本。" />
+  <title>國中會考英文刷題通｜英聽・文法・閱讀</title>
+  <!-- 內嵌簡易 SVG 網站圖示，確保離線環境也能正常顯示 -->
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232B59C3'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700' font-size='28'%3ECAP%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- ========================================================================
+       頂部導覽列（固定於頁面上方）
+       ======================================================================== -->
+  <header class="top-header">
+    <div class="container header-inner">
+      <button type="button" class="brand" id="btnBrandHome" aria-label="返回首頁">
+        <span class="brand-badge">CAP</span>
+        <span class="brand-text">
+          <span class="brand-title">會考英文刷題通</span>
+          <span class="brand-sub">英聽・文法・閱讀</span>
+        </span>
+      </button>
+
+      <div class="header-actions">
+        <span class="status-pill" id="sourceBadge" title="題庫資料來源狀態">載入中...</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnOpenJsonModal" title="貼上 JSON 直接試寫">
+          <span class="btn-icon" aria-hidden="true">📋</span>
+          <span class="btn-label-md">貼上 JSON</span>
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnOpenBackupModal" title="進度備份、還原與連線設定">
+          <span class="btn-icon" aria-hidden="true">💾</span>
+          <span class="btn-label-md">備份／設定</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <!-- ======================================================================
+         視圖 1：首頁與題庫選單
+         ====================================================================== -->
+    <section id="viewHome" class="view container">
+      <!-- 離線模式或連線異常提示條 -->
+      <div id="sourceBanner" class="banner banner-info hidden" role="status"></div>
+
+      <!-- 學習統計摘要卡片 -->
+      <section class="stats-strip" aria-label="學習統計">
+        <div class="stat-card">
+          <span class="stat-label">累積作答題數</span>
+          <strong class="stat-value" id="statTotalAnswered">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">整體答對率</span>
+          <strong class="stat-value" id="statAccuracy">--%</strong>
+        </div>
+        <button type="button" class="stat-card stat-card-action" id="btnJumpWrongBook" aria-label="前往錯題本">
+          <span class="stat-label">錯題本待複習</span>
+          <strong class="stat-value stat-value-danger" id="statWrongCount">0</strong>
+        </button>
+      </section>
+
+      <!-- 測驗模式切換控制列 -->
+      <section class="control-bar" aria-label="測驗模式設定">
+        <div class="mode-switcher" role="radiogroup" aria-label="選擇測驗模式">
+          <button type="button" class="mode-option active" data-mode="instant" role="radio" aria-checked="true">
+            <span class="mode-title">⚡ 即時核對模式</span>
+            <span class="mode-desc">每題答完立刻顯示解析與逐字稿</span>
+          </button>
+          <button type="button" class="mode-option" data-mode="exam" role="radio" aria-checked="false">
+            <span class="mode-title">📝 全卷模考模式</span>
+            <span class="mode-desc">全卷作答完畢統一交卷計分檢討</span>
+          </button>
+        </div>
+
+        <div class="control-extra">
+          <button type="button" class="btn btn-outline btn-sm" id="btnRefreshList">
+            🔄 重新整理題庫
+          </button>
+        </div>
+      </section>
+
+      <!-- 分類分頁（英聽 / 文法 / 閱讀 / 錯題本） -->
+      <nav class="category-tabs" role="tablist" aria-label="題庫分類">
+        <button type="button" class="tab-btn active" data-tab="listening" role="tab" aria-selected="true">
+          <span>🎧 英聽</span>
+          <span class="tab-count" id="countListening">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="grammar" role="tab" aria-selected="false">
+          <span>📘 文法</span>
+          <span class="tab-count" id="countGrammar">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="reading" role="tab" aria-selected="false">
+          <span>📖 閱讀</span>
+          <span class="tab-count" id="countReading">0</span>
+        </button>
+        <button type="button" class="tab-btn tab-btn-wrong" data-tab="wrongbook" role="tab" aria-selected="false">
+          <span>📌 錯題本</span>
+          <span class="tab-count" id="countWrongTab">0</span>
+        </button>
+      </nav>
+
+      <!-- 題庫卡片清單區（英聽 / 文法 / 閱讀） -->
+      <section id="packListSection" aria-live="polite">
+        <div id="packGrid" class="pack-grid"></div>
+      </section>
+
+      <!-- 錯題本專屬面板 -->
+      <section id="wrongBookSection" class="wrong-book-panel hidden" aria-live="polite">
+        <div class="wrong-toolbar">
+          <div class="filter-group">
+            <span class="filter-title">題型篩選：</span>
+            <div class="chip-row" id="wrongCategoryFilters">
+              <button type="button" class="chip active" data-wrong-cat="all">全部題型</button>
+              <button type="button" class="chip" data-wrong-cat="listening">🎧 英聽</button>
+              <button type="button" class="chip" data-wrong-cat="grammar">📘 文法</button>
+              <button type="button" class="chip" data-wrong-cat="reading">📖 閱讀</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <div class="filter-header-row">
+              <span class="filter-title">知識點標籤（tags）篩選：</span>
+              <button type="button" class="btn-link hidden" id="btnClearTagFilters">清除標籤篩選</button>
+            </div>
+            <div class="chip-row" id="wrongTagChips"></div>
+          </div>
+
+          <div class="wrong-launch-bar">
+            <div class="wrong-match-info" id="wrongMatchSummary">符合條件：0 題</div>
+            <div class="wrong-launch-actions">
+              <button type="button" class="btn btn-primary" id="btnPracticeWrongInstant" disabled>
+                ⚡ 只考錯題（即時核對）
+              </button>
+              <button type="button" class="btn btn-outline" id="btnPracticeWrongExam" disabled>
+                📝 只考錯題（全卷模考）
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="wrongListContainer" class="wrong-list"></div>
+      </section>
+    </section>
+
+    <!-- ======================================================================
+         視圖 2：測驗作答區
+         ====================================================================== -->
+    <section id="viewQuiz" class="view container hidden">
+      <!-- 測驗頂部進度列 -->
+      <div class="quiz-header-card">
+        <div class="quiz-header-top">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnExitQuiz">← 返回首頁</button>
+          <div class="quiz-title-wrap">
+            <span class="badge" id="quizModeBadge">即時核對</span>
+            <h1 class="quiz-title" id="quizPackTitle">題庫名稱</h1>
+          </div>
+          <div class="quiz-meta-right">
+            <span class="quiz-timer hidden" id="quizTimer" aria-label="作答時間">00:00</span>
+            <span class="quiz-progress-text" id="quizProgressText">1 / 1</span>
+          </div>
+        </div>
+
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="quizProgressBar"></div>
+        </div>
+
+        <!-- 題號快速跳轉列 -->
+        <div class="quiz-nav-pills" id="quizNavPills" aria-label="題目導覽列"></div>
+      </div>
+
+      <!-- 動態題目渲染舞台 -->
+      <div id="quizStage" class="quiz-stage"></div>
+
+      <!-- 測驗底部操作列 -->
+      <div class="quiz-footer">
+        <button type="button" class="btn btn-outline" id="btnPrevItem">← 上一題</button>
+        <div class="quiz-footer-center">
+          <button type="button" class="btn btn-danger hidden" id="btnSubmitExam">交卷計分</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="btnNextItem">下一題 →</button>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         視圖 3：測驗成績與逐題檢討
+         ====================================================================== -->
+    <section id="viewResult" class="view container hidden">
+      <div class="result-hero card">
+        <div class="score-ring" id="resultScoreRing">
+          <span class="score-number" id="resultScoreNumber">0</span>
+          <span class="score-unit">分</span>
+        </div>
+        <div class="result-summary-text">
+          <span class="badge" id="resultModeBadge">模考結果</span>
+          <h2 id="resultPackTitle">題庫標題</h2>
+          <p class="result-metrics" id="resultMetrics"></p>
+          <p class="result-wrong-note hidden" id="resultWrongNote"></p>
+          <div class="result-actions">
+            <button type="button" class="btn btn-primary" id="btnRetryPack">🔄 再做一次</button>
+            <button type="button" class="btn btn-danger-soft hidden" id="btnRetryWrongOnly">
+              📌 只重練本次錯題
+            </button>
+            <button type="button" class="btn btn-outline" id="btnResultToWrongBook">前往錯題本</button>
+            <button type="button" class="btn btn-ghost" id="btnResultToHome">返回首頁</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 知識點標籤弱項分析 -->
+      <div id="resultTagSection" class="card result-tag-card hidden">
+        <h3 class="section-subtitle">📊 會考知識點表現分析</h3>
+        <div id="resultTagBreakdown" class="tag-breakdown-grid"></div>
+      </div>
+
+      <!-- 逐題檢討清單 -->
+      <div class="review-header-row">
+        <h3 class="section-subtitle">📋 逐題檢討與詳解</h3>
+        <div class="chip-row" id="resultReviewFilters">
+          <button type="button" class="chip active" data-review-filter="all">全部題目</button>
+          <button type="button" class="chip" data-review-filter="wrong">只看錯題</button>
+        </div>
+      </div>
+      <div id="resultReviewList" class="review-list"></div>
+    </section>
+  </main>
+
+  <!-- ========================================================================
+       彈窗 1：本地貼上 JSON 測試
+       ======================================================================== -->
+  <div id="modalJsonTest" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalJsonTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="modalJsonTitle">📋 本地貼上 JSON 測試</h2>
+        <button type="button" class="modal-close" data-close-modal="modalJsonTest" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="helper-text">
+          無需先上傳至 Google 雲端硬碟，直接貼上題庫 JSON 內容或匯入本機 <code>.json</code> 檔，即可立刻試聽語音與試寫測驗。
+        </p>
+
+        <div class="json-tool-row">
+          <label class="btn btn-outline btn-sm file-btn">
+            📂 讀取本機 .json 檔
+            <input type="file" id="inputLocalJsonFile" accept=".json,application/json" hidden />
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnFillSampleJson">✨ 填入標準格式範例</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClearJsonInput">清空</button>
+        </div>
+
+        <textarea
+          id="textareaJsonInput"
+          class="code-textarea"
+          rows="11"
+          spellcheck="false"
+          placeholder='請貼上符合規格書格式的題庫 JSON，例如：{ "packId": "...", "title": "...", "items": [...] }'
+        ></textarea>
+
+        <div id="jsonErrorBox" class="alert-error hidden" role="alert"></div>
+
+        <div class="modal-mode-row">
+          <span class="filter-title">測試模式：</span>
+          <label class="radio-inline">
+            <input type="radio" name="jsonTestMode" value="instant" checked />
+            <span>即時核對模式</span>
+          </label>
+          <label class="radio-inline">
+            <input type="radio" name="jsonTestMode" value="exam" />
+            <span>全卷模考模式</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal="modalJsonTest">取消</button>
+        <button type="button" class="btn btn-primary" id="btnStartJsonTest">開始試寫</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       彈窗 2：進度備份／還原 與 GAS 連線設定
+       ======================================================================== -->
+  <div id="modalBackup" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalBackupTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modalBackupTitle">💾 進度備份、還原與連線設定</h2>
+        <button type="button" class="modal-close" data-close-modal="modalBackup" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- 區塊 A：進度匯出／匯入 -->
+        <div class="setting-block">
+          <h3>本機學習紀錄備份（換裝置同步）</h3>
+          <p class="helper-text" id="backupStatsSummary">目前本機共有 0 題錯題、0 筆作答紀錄。</p>
+          <div class="backup-btn-row">
+            <button type="button" class="btn btn-primary" id="btnExportProgress">⬇️ 匯出進度檔（JSON）</button>
+            <label class="btn btn-outline file-btn">
+              ⬆️ 匯入進度檔（JSON）
+              <input type="file" id="inputImportProgress" accept=".json,application/json" hidden />
+            </label>
+          </div>
+          <div class="import-strategy-row">
+            <span class="helper-text">匯入方式：</span>
+            <label class="radio-inline">
+              <input type="radio" name="importStrategy" value="merge" checked />
+              <span>合併至現有資料（推薦）</span>
+            </label>
+            <label class="radio-inline">
+              <input type="radio" name="importStrategy" value="replace" />
+              <span>完全覆蓋還原</span>
+            </label>
+          </div>
+          <div id="backupFeedback" class="alert-info hidden" role="status"></div>
+        </div>
+
+        <hr class="divider" />
+
+        <!-- 區塊 B：GAS API 網址快速測試覆蓋 -->
+        <div class="setting-block">
+          <h3>Google Apps Script 題庫連線設定</h3>
+          <p class="helper-text">
+            正式部署建議直接填入 <code>app.js</code> 頂部的 <code>GAS_API_URL</code>；您也可以在此暫存網址進行即時連線測試。
+          </p>
+          <div class="input-row">
+            <input
+              type="url"
+              id="inputCustomGasUrl"
+              class="text-input"
+              placeholder="https://script.google.com/macros/s/.../exec"
+            />
+            <button type="button" class="btn btn-outline btn-sm" id="btnSaveGasUrl">套用並載入</button>
+          </div>
+          <div class="gas-hint-row">
+            <span class="helper-text" id="gasUrlCurrentStatus"></span>
+            <button type="button" class="btn-link hidden" id="btnClearCustomGasUrl">清除自訂網址</button>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <!-- 區塊 C：危險操作區 -->
+        <div class="setting-block setting-danger">
+          <div class="danger-row">
+            <div>
+              <h3>清除本機學習進度</h3>
+              <p class="helper-text">將清空此瀏覽器內的錯題本與題庫作答統計（建議先匯出備份）。</p>
+            </div>
+            <button type="button" class="btn btn-danger-soft btn-sm" id="btnResetAllData">清除紀錄</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close-modal="modalBackup">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全域輕量提示 Toast -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- 載入腳本：採用傳統 script 標籤，確保本機雙擊開啟（file://）也能正常執行 -->
+  <script src="demo_data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
